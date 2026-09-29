@@ -62,7 +62,7 @@ class Protocol {
             }
             const pending = this.pending;
             if (!pending || header.readUInt32LE(8) !== pending.sequence) continue;
-            if (header[5] === 2 && pending.type === 2 && body.length === 56) pending.resolve(body);
+            if (header[5] === 2 && pending.type === 2 && [56, 88].includes(body.length)) pending.resolve(body);
             else if ([10, 11].includes(header[5]) && body.length === 8 && body[0] === pending.type) {
                 if (header[5] === 11 || body.readUInt16LE(2)) pending.reject(new Error(`ESP rejected command: ${body.readUInt16LE(2)}`));
                 else pending.resolve(body);

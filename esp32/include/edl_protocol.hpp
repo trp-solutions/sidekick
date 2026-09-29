@@ -13,6 +13,9 @@ constexpr uint32_t MAX_PACKET_PAYLOAD = MAX_JPEG_SIZE + 16;
 constexpr uint16_t FLAG_CLEAR = 0x0001;
 
 enum class MessageType : uint8_t {
+	PLAY_SAVED = 15,
+	PLAY_IDLE = 16,
+	SET_OVERLAYS = 17,
 	HELLO = 1,
 	INFO = 2,
 	UPLOAD_BEGIN = 3,
@@ -62,6 +65,7 @@ struct UploadBegin {
 	uint32_t jpegBytes;
 	uint64_t durationUs;
 	uint32_t bodyCrc32;
+	uint8_t animationId[32];
 } __attribute__((packed));
 
 struct FrameIndex {
@@ -108,13 +112,14 @@ struct InfoPayload {
 	uint32_t decodeLastUs;
 	uint32_t decodeAverageUs;
 	uint32_t decodeMaximumUs;
+	uint8_t animationId[32];
 } __attribute__((packed));
 
-static_assert(sizeof(UploadBegin) == 20);
+static_assert(sizeof(UploadBegin) == 52);
 static_assert(sizeof(FrameIndex) == 12);
 static_assert(sizeof(StreamFramePrefix) == 12);
 static_assert(sizeof(ReplyPayload) == 8);
-static_assert(sizeof(InfoPayload) == 56);
+static_assert(sizeof(InfoPayload) == 88);
 
 uint32_t crc32(const uint8_t *data, size_t length, uint32_t seed = 0);
 

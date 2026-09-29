@@ -3,10 +3,10 @@ const { mkdir, readFile, writeFile, rename, rm } = require('node:fs/promises');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { FRAME_BYTES, FPS } = require('./display');
+const { packAnimation, splitJpegs, SLOT_CAPACITY } = require('./animation');
+const FPS = 10;
 const run = promisify(execFile);
 const MAX_DOWNLOAD = 64 * 1024 * 1024;
-const MAX_FRAMES = 128 * 1024 * 1024;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function ffmpegPath() {
@@ -15,13 +15,18 @@ function ffmpegPath() {
     return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
 }
 async function decodeVideo(filename, signal) {
-    const { stdout } = await run(ffmpegPath(), [
+    let stdout;
+    try { ({ stdout } = await run(ffmpegPath(), [
         '-v', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe', '-i', filename,
         '-an', '-sn', '-vf', `scale=160:160:force_original_aspect_ratio=increase,crop=160:160,fps=${FPS}`,
-        '-f', 'rawvideo', '-pix_fmt', 'rgb565be', 'pipe:1',
-    ], { encoding: 'buffer', maxBuffer: MAX_FRAMES, timeout: 60000, signal, windowsHide: true });
-    if (!stdout.length || stdout.length % FRAME_BYTES) throw new Error('MP4 did not decode to complete display frames');
-    return stdout;
+        '-frames:v', '1355', '-c:v', 'mjpeg', '-q:v', '5', '-pix_fmt', 'yuvj420p',
+        '-threads', '1', '-f', 'image2pipe', 'pipe:1',
+    ], { encoding: 'buffer', maxBuffer: SLOT_CAPACITY + 65536, timeout: 60000, signal, windowsHide: true }));
+    } catch (error) {
+        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('Animation exceeds ESP storage capacity; use a shorter or simpler video');
+        throw error;
+    }
+    return packAnimation(splitJpegs(stdout));
 }
 class VideoCache {
     constructor({ directory, fetch, decode = decodeVideo }) {

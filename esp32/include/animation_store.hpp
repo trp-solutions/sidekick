@@ -25,7 +25,8 @@ struct SlotHeader {
 	uint64_t durationUs;
 	uint32_t bodyCrc32;
 	uint32_t headerCrc32;
-	uint8_t reserved[SLOT_HEADER_SIZE - 36];
+	uint8_t animationId[32];
+	uint8_t reserved[SLOT_HEADER_SIZE - 68];
 } __attribute__((packed));
 
 static_assert(sizeof(SlotHeader) == SLOT_HEADER_SIZE);

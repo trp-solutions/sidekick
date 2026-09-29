@@ -1,7 +1,9 @@
 #include <Arduino.h>
+#include <Preferences.h>
 
 #include "animation_store.hpp"
 #include "buttons.hpp"
+#include "device_overlays.hpp"
 #include "edl_protocol.hpp"
 
 #include <algorithm>
@@ -50,6 +52,16 @@ spi_device_handle_t display = nullptr;
 spi_transaction_t frameTransaction{};
 bool frameQueued = false;
 uint8_t *compressedBuffer = nullptr;
+uint8_t *playbackJpeg = nullptr;
+edl::DeviceOverlays overlays;
+Preferences preferences;
+bool idleRequested = false;
+uint64_t hostLastUs = 0;
+uint64_t savedStartedUs = 0;
+uint64_t savedFrameStartUs = 0;
+uint32_t savedFrameIndex = 0;
+uint32_t savedPresentedIndex = UINT32_MAX;
+edl::FrameIndex savedEntry{};
 uint8_t *frameBuffers[2]{};
 uint8_t decodeBufferIndex = 0;
 std::array<uint8_t, 4096> jpegWorkPool{};
@@ -273,13 +285,20 @@ bool decodeJpeg(const uint8_t *jpeg, size_t length) {
 		statistics.decodeFailures++;
 		return false;
 	}
+	if (mode == edl::PlayerMode::SAVED) overlays.draw(frameBuffers[decodeBufferIndex], esp_timer_get_time());
 	presentFrame(frameBuffers[decodeBufferIndex]);
 	decodeBufferIndex ^= 1;
 	return true;
 }
 
 void resetFallback() {
-	mode = edl::PlayerMode::IDLE;
+	mode = !idleRequested && animationStore.hasAnimation() ? edl::PlayerMode::SAVED : edl::PlayerMode::IDLE;
+	savedStartedUs = esp_timer_get_time();
+	savedFrameStartUs = 0;
+	savedFrameIndex = 0;
+	savedPresentedIndex = UINT32_MAX;
+	savedEntry = {};
+	if (mode == edl::PlayerMode::SAVED && !animationStore.readFrameIndex(0, savedEntry)) mode = edl::PlayerMode::IDLE;
 	idleStartedUs = esp_timer_get_time();
 	idleFrameNumber = UINT64_MAX;
 	streamArmed = false;
@@ -319,7 +338,7 @@ void sampleButtons(void *) {
 }
 
 void pollButtons() {
-	const bool enabled = (relayActive || streamArmed) && Serial.isPlugged();
+	const bool enabled = hostLastUs != 0 && esp_timer_get_time() - hostLastUs < 5'000'000 && Serial.isPlugged();
 	buttonInputEnabled.store(enabled, std::memory_order_relaxed);
 	uint8_t event;
 	if (!enabled) {
@@ -342,8 +361,8 @@ void sendReply(const edl::PacketHeader &request, edl::Error error, uint32_t deta
 void sendInfo(uint32_t sequence) {
 	const auto &saved = animationStore.activeHeader();
 	edl::InfoPayload info{};
-	info.firmwareMajor = 1;
-	info.firmwareMinor = 10;
+	info.firmwareMajor = 2;
+	info.firmwareMinor = 0;
 	info.protocolVersion = edl::PROTOCOL_VERSION;
 	info.mode = static_cast<uint8_t>(mode);
 	info.hasSavedAnimation = animationStore.hasAnimation();
@@ -359,6 +378,7 @@ void sendInfo(uint32_t sequence) {
 	info.decodeLastUs = statistics.decodeLastUs;
 	info.decodeAverageUs = statistics.decoded == 0 ? 0 : statistics.decodeTotalUs / statistics.decoded;
 	info.decodeMaximumUs = statistics.decodeMaximumUs;
+	if (animationStore.hasAnimation()) memcpy(info.animationId, saved.animationId, sizeof(info.animationId));
 	sendPacket(edl::MessageType::INFO, sequence, &info, sizeof(info));
 }
 
@@ -373,6 +393,7 @@ void handlePacket() {
 	const auto type = static_cast<MessageType>(receiver.header.type);
 	const uint8_t *payload = compressedBuffer;
 	const uint32_t length = receiver.header.payloadLength;
+	hostLastUs = esp_timer_get_time();
 	switch (type) {
 		case MessageType::HELLO:
 			if (length != 0) sendReply(receiver.header, Error::BAD_LENGTH);
@@ -381,6 +402,34 @@ void handlePacket() {
 		case MessageType::INFO:
 			if (length != 0) sendReply(receiver.header, Error::BAD_LENGTH);
 			else sendInfo(receiver.header.sequence);
+			break;
+		case MessageType::PLAY_SAVED:
+			if (length != 0) sendReply(receiver.header, Error::BAD_LENGTH);
+			else if (!animationStore.hasAnimation()) sendReply(receiver.header, Error::BAD_ANIMATION);
+			else {
+				idleRequested = false;
+				preferences.putBool("idle", false);
+				resetFallback();
+				sendReply(receiver.header, Error::NONE);
+			}
+			break;
+		case MessageType::PLAY_IDLE:
+			if (length != 0) sendReply(receiver.header, Error::BAD_LENGTH);
+			else {
+				animationStore.abortUpload();
+				idleRequested = true;
+				preferences.putBool("idle", true);
+				overlays.clear();
+				resetFallback();
+				sendReply(receiver.header, Error::NONE);
+			}
+			break;
+		case MessageType::SET_OVERLAYS:
+			if (!overlays.set(payload, length, esp_timer_get_time())) sendReply(receiver.header, Error::BAD_LENGTH);
+			else {
+				savedPresentedIndex = UINT32_MAX;
+				sendReply(receiver.header, Error::NONE);
+			}
 			break;
 		case MessageType::UPLOAD_BEGIN: {
 			if ((receiver.header.flags & edl::FLAG_CLEAR) != 0) {
@@ -400,7 +449,7 @@ void handlePacket() {
 			memcpy(&beginData, payload, sizeof(beginData));
 			if (!animationStore.beginUpload(beginData)) sendReply(receiver.header, Error::OUT_OF_RANGE);
 			else {
-				mode = edl::PlayerMode::UPLOAD;
+				// Keep playing the active slot while the inactive slot is uploaded.
 				streamArmed = false;
 				liveLocalOriginUs = 0;
 				expectedUploadSequence = receiver.header.sequence + 1;
@@ -453,6 +502,9 @@ void handlePacket() {
 			}
 			if (!valid || !animationStore.commitUpload()) sendReply(receiver.header, Error::BAD_ANIMATION);
 			else {
+				idleRequested = false;
+				preferences.putBool("idle", false);
+				overlays.clear();
 				resetFallback();
 				sendReply(receiver.header, Error::NONE);
 			}
@@ -612,6 +664,29 @@ void receiveRelay() {
 	}
 }
 
+void playSaved() {
+	if (mode != edl::PlayerMode::SAVED || receiver.pendingLiveFrame || savedEntry.durationUs == 0) return;
+	const uint64_t duration = animationStore.activeHeader().durationUs;
+	if (!duration) return;
+	const uint64_t elapsed = esp_timer_get_time() - savedStartedUs;
+	const uint64_t cycleStart = elapsed / duration * duration;
+	if (savedFrameStartUs < cycleStart) {
+		savedFrameStartUs = cycleStart;
+		savedFrameIndex = 0;
+		savedPresentedIndex = UINT32_MAX;
+		if (!animationStore.readFrameIndex(0, savedEntry)) return;
+	}
+	while (elapsed >= savedFrameStartUs + savedEntry.durationUs) {
+		savedFrameStartUs += savedEntry.durationUs;
+		savedFrameIndex = (savedFrameIndex + 1) % animationStore.activeHeader().frameCount;
+		if (!animationStore.readFrameIndex(savedFrameIndex, savedEntry)) return;
+	}
+	if (savedPresentedIndex == savedFrameIndex) return;
+	savedPresentedIndex = savedFrameIndex;
+	edl::FrameIndex entry{};
+	if (animationStore.readFrame(savedFrameIndex, entry, playbackJpeg, edl::MAX_JPEG_SIZE)) decodeJpeg(playbackJpeg, entry.jpegLength);
+}
+
 void playIdle() {
 	if (mode != edl::PlayerMode::IDLE || receiver.pendingLiveFrame) return;
 	const uint32_t count = edl::readU32(idleVideo);
@@ -682,7 +757,13 @@ void setup() {
 	deviceConfig.queue_size = 1;
 	ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &deviceConfig, &display));
 
-	compressedBuffer = static_cast<uint8_t *>(heap_caps_malloc(edl::MAX_PACKET_PAYLOAD, MALLOC_CAP_8BIT));
+	// Packet assembly and saved-frame decoding must never share a buffer: a USB
+	// chunk can be partially received while the previous animation is playing.
+	compressedBuffer = static_cast<uint8_t *>(heap_caps_malloc(edl::MAX_PACKET_PAYLOAD, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+	playbackJpeg = static_cast<uint8_t *>(heap_caps_malloc(edl::MAX_JPEG_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+	auto *overlayStorage = static_cast<uint8_t *>(heap_caps_malloc(edl::DeviceOverlays::CAPACITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+	if (!compressedBuffer || !playbackJpeg || !overlayStorage) abort();
+	overlays.begin(overlayStorage);
 	frameBuffers[0] = static_cast<uint8_t *>(heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
 	frameBuffers[1] = static_cast<uint8_t *>(heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
 	if (compressedBuffer == nullptr || frameBuffers[0] == nullptr || frameBuffers[1] == nullptr) abort();
@@ -694,6 +775,8 @@ void setup() {
 	presentFrame(frameBuffers[0]);
 	decodeBufferIndex = 1;
 	if (!animationStore.begin()) Serial0.println("Animation partitions unavailable");
+	if (!preferences.begin("sidekick", false)) abort();
+	idleRequested = preferences.getBool("idle", false);
 	resetFallback();
 	Serial0.printf("EDL firmware ready; free heap: %u bytes\n", ESP.getFreeHeap());
 }
@@ -726,6 +809,7 @@ void loop() {
 		animationStore.abortUpload();
 		resetFallback();
 	}
+	playSaved();
 	playIdle();
 	delay(1);
 }

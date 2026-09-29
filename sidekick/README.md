@@ -23,8 +23,10 @@ select a single connected Espressif device, or enter a port such as `/dev/ttyACM
 or `COM4`. Connect the ESP's native USB port and sign in through the app window.
 API requests and downloads share that login session.
 
-Use firmware 1.9 or newer. Video frames are CRC-checked and acknowledged by the
-board before the next frame is sent, preventing USB byte loss from shifting pixels.
+Use firmware 2.0 or newer on an ESP32-S3-DevKitC-1 with 8 MB quad-SPI flash
+and 8 MB octal PSRAM (N8R8). Sidekick uploads an animation once; the ESP saves
+it in flash and loops it locally. Matching checksums skip downloads, conversion,
+and uploads after reconnecting.
 
 Closing the window hides it to the tray. Choose **Quit** to stop the app.
 
@@ -108,10 +110,23 @@ The server chooses the MP4 and optional overlays:
 
 Use the actual MP4's SHA-256 checksum. Downloads are verified and cached; a cached
 video is reused when its checksum matches. Relative download URLs resolve against
-the info URL. Videos loop at 160×160 pixels and 10 fps.
+the info URL. Videos are converted to baseline JPEG frames at 160×160 and 10 fps.
+Each animation must fit in 1.42 MiB of compressed frames and at most 1,354 frames
+(135.4 seconds). Oversized animations are rejected before uploading; the existing
+animation stays available.
 
-Info is fetched roughly every two seconds. Invalid data, failed videos, or logout
-show the idle animation.
+Info is fetched roughly every two seconds. A changed animation is uploaded in
+CRC-checked, acknowledged chunks to an inactive flash slot. Playback switches only
+after the complete upload is verified. Interrupted uploads, API errors, and failed
+video conversions preserve the current animation. Logout explicitly selects the
+built-in idle animation without deleting the saved one.
+
+Saved playback continues while Sidekick is closed or USB is disconnected, provided
+the ESP still has power. On reboot, it resumes the saved animation (or idle if that
+was explicitly selected). Buttons still need Sidekick to execute server/window
+actions. Text and timer overlays are sent separately when their settings change;
+running timers advance on the ESP without USB updates. Overlays remain in RAM
+across disconnects and are restored/resynchronized by Sidekick after an ESP reboot.
 
 ### Overlays
 

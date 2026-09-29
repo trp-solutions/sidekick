@@ -40,7 +40,7 @@ bool AnimationStore::begin() {
 
 bool AnimationStore::loadSlot(int slot, SlotHeader &header) const {
 	if (esp_partition_read(partitions_[slot], 0, &header, sizeof(header)) != ESP_OK ||
-		header.magic != SLOT_MAGIC || header.formatVersion != 1 ||
+		header.magic != SLOT_MAGIC || (header.formatVersion != 1 && header.formatVersion != 2) ||
 		header.headerSize != SLOT_HEADER_SIZE || header.headerCrc32 != headerCrc(header) ||
 		header.frameCount == 0 || header.jpegBytes > SLOT_PAYLOAD_CAPACITY ||
 		header.frameCount > (SLOT_METADATA_SIZE - SLOT_HEADER_SIZE) / sizeof(FrameIndex)) {
@@ -226,13 +226,14 @@ bool AnimationStore::commitUpload() {
 	}
 	SlotHeader header{};
 	header.magic = SLOT_MAGIC;
-	header.formatVersion = 1;
+	header.formatVersion = 2;
 	header.headerSize = SLOT_HEADER_SIZE;
 	header.generation = activeSlot_ < 0 ? 1 : activeHeader_.generation + 1;
 	header.frameCount = uploadBegin_.frameCount;
 	header.jpegBytes = uploadBegin_.jpegBytes;
 	header.durationUs = uploadBegin_.durationUs;
 	header.bodyCrc32 = uploadBegin_.bodyCrc32;
+	memcpy(header.animationId, uploadBegin_.animationId, sizeof(header.animationId));
 	header.headerCrc32 = headerCrc(header);
 	if (esp_partition_write(partitions_[uploadSlot_], 0, &header, sizeof(header)) != ESP_OK) {
 		return false;

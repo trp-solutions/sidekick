@@ -5,10 +5,9 @@ const { createTrayIcon } = require('./lib/tray-icon');
 const { startsInBackground, setOpenAtLogin } = require('./lib/startup');
 const { SerialPort } = require('serialport');
 const { DEFAULTS, loadConfig, saveConfig, fetchConfig } = require('./lib/config');
-const { DisplayController, loadVideos } = require('./lib/display');
+const { DisplayController } = require('./lib/display');
 const { StatusPoller } = require('./lib/status');
 const { VideoCache } = require('./lib/videos');
-const { TimerTimeline } = require('./lib/timers');
 const { OverlayRenderer } = require('./lib/overlay-renderer');
 const overlayRenderer = new OverlayRenderer();
 const { ButtonActions, BUTTON_EVENTS } = require('./lib/buttons');
@@ -16,7 +15,7 @@ let buttonActions;
 let videoCache;
 let routes, configController, configError;
 
-let mainWindow, settingsWindow, tray, display, poller, pmtSession, config, configFile, videos;
+let mainWindow, settingsWindow, tray, display, poller, pmtSession, config, configFile;
 let isQuitting = false;
 let offline = true;
 let loading = false;
@@ -79,16 +78,14 @@ async function loadPage(force = false) {
 }
 function startPolling() {
     poller?.stop();
-    display?.setState('idle');
     if (!routes?.dataUrl) return;
     const target = display;
     const cache = videoCache;
-    const timeline = new TimerTimeline();
     poller = new StatusPoller({
         fetch: pmtSession.fetch.bind(pmtSession), url: routes.dataUrl,
         async onResult(result, signal) {
             if (result.reason !== 'ok') {
-                target.setState('idle');
+                if (result.reason === 'login') target.setState('idle');
                 if (result.error) {
                     usbStatus = `Data: ${result.error}`;
                     updateTray();
@@ -97,17 +94,11 @@ function startPolling() {
                 return;
             }
             try {
-                const frames = await cache.get(result.info, signal);
-                if (signal.aborted) return;
-                timeline.update(result.info.overlays, result.info.serverTime, result.receivedAt);
-                const entries = timeline.entries;
-                const render = () => overlayRenderer.render(timeline.textOverlays(result.info.overlays, entries));
-                const overlay = await render();
-                const dynamic = result.info.overlays.some(item => item.type === 'timer' && item.state === 'running');
-                if (!signal.aborted) target.setVideo(result.info.checksum, frames, dynamic ? render : overlay, overlay);
+                const overlays = await overlayRenderer.prepare(result.info.overlays, result.info.serverTime, result.receivedAt);
+                if (!signal.aborted) target.setVideo(result.info.checksum,
+                    uploadSignal => cache.get(result.info, uploadSignal), overlays);
             } catch (error) {
                 if (signal.aborted) return;
-                target.setState('idle');
                 usbStatus = error.message;
                 updateTray();
                 console.error('Video unavailable:', error.message);
@@ -165,7 +156,7 @@ async function applyConfig(next) {
     if (display) await display.stop();
     config = next;
     videoCache = new VideoCache({ directory: path.join(app.getPath('userData'), 'videos'), fetch: pmtSession.fetch.bind(pmtSession) });
-    display = new DisplayController({ SerialPort, videos, path: config.serialPort,
+    display = new DisplayController({ SerialPort, path: config.serialPort,
         onButton(event) {
             const name = BUTTON_EVENTS[event - 1];
             const action = routes?.buttons[name];
@@ -196,7 +187,6 @@ else {
             catch (error) { startupError = `Could not update open at login: ${error.message}`; console.error(startupError); }
         };
         updateStartup();
-        videos = loadVideos(path.join(__dirname, 'media'));
         pmtSession = session.fromPartition('persist:sidekick-pmt');
         pmtSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
         pmtSession.setPermissionCheckHandler(() => false);

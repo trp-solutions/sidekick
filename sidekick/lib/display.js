@@ -2,7 +2,7 @@ const { readFileSync } = require('node:fs');
 const { gunzipSync } = require('node:zlib');
 const { join } = require('node:path');
 const { performance } = require('node:perf_hooks');
-const { compositeFrame } = require('./overlays');
+const { animationId, uploadAnimation } = require('./animation');
 const { Protocol } = require('./protocol');
 const { retrySerialReadiness } = require('./serial-poller');
 
@@ -30,65 +30,37 @@ function writeFrame(protocol, pixels, presentationUs) {
 }
 
 class DisplayController {
-    constructor({ SerialPort, videos, path = '', onStatus = () => {}, onButton = () => {} }) {
-        Object.assign(this, { SerialPort, videos, path, onStatus, onButton });
-        this.state = 'idle';
+    constructor({ SerialPort, path = '', onStatus = () => {}, onButton = () => {} }) {
+        Object.assign(this, { SerialPort, path, onStatus, onButton });
         this.stopped = false;
+        this.desired = null; // Preserve device playback until the API gives us a choice.
+        this.abort = new AbortController();
     }
-
     setState(state) {
-        if (!(state in this.videos)) throw new Error(`Unknown display state: ${state}`);
-        this.state = state;
-        if (state === 'idle') { this.overlay = null; this.layer = null; }
+        if (state !== 'idle') throw new Error(`Unknown display state: ${state}`);
+        this.desired?.cancel?.abort();
+        this.desired = { idle: true };
     }
-
-    setVideo(key, data, overlay = null, initialLayer = null) {
-        if (!Buffer.isBuffer(data) || !data.length || data.length % FRAME_BYTES) throw new Error('Invalid video frames');
-        this.videos = { idle: this.videos.idle, [key]: data };
-        this.state = key;
-        this.overlay = overlay;
-        this.layer = typeof overlay === 'function' ? initialLayer : overlay;
+    setVideo(checksum, load, overlays) {
+        const id = animationId(checksum);
+        if (this.desired?.id === id) {
+            this.desired.overlays = overlays;
+        } else {
+            this.desired?.cancel?.abort();
+            this.desired = { id, load, overlays, cancel: new AbortController() };
+        }
     }
-
-    refreshOverlay() {
-        const source = this.overlay;
-        if (typeof source !== 'function' || this.rendering) return;
-        // Never hold USB frames while Chromium renders timer text. Reuse the
-        // last completed layer, and discard results from an obsolete source.
-        this.rendering = Promise.resolve().then(source).then(layer => {
-            if (!this.stopped && this.overlay === source) this.layer = layer;
-        }).catch(error => {
-            if (!this.stopped && this.overlay === source) {
-                console.error('[Overlay]', error);
-                this.onStatus(`Overlay: ${error.message}`);
-            }
-        }).finally(() => { this.rendering = null; });
-    }
-
-    start() {
-        this.running = this.run();
-    }
-
+    start() { this.running = this.run(); }
     async stop() {
         this.stopped = true;
-        // Closing USB also releases a blocked write. Firmware switches to idle
-        // after its two-second watchdog.
+        this.abort.abort();
         await this.close();
         await this.running;
     }
-
     async close() {
         const port = this.port;
-        if (!port?.isOpen) return;
-        // Discard queued bytes before closing, including output which a stalled
-        // native drain may still be waiting to transmit.
-        await new Promise(resolve => {
-            const timer = setTimeout(resolve, 500);
-            port.flush(() => { clearTimeout(timer); resolve(); });
-        });
-        if (port.isOpen) await new Promise(resolve => port.close(() => resolve()));
+        if (port?.isOpen) await new Promise(resolve => port.close(() => resolve()));
     }
-
     async run() {
         while (!this.stopped) {
             try {
@@ -97,45 +69,81 @@ class DisplayController {
                 if (!path) throw new Error(candidates.length > 1 ? 'Choose a USB port in Settings' : 'Connect the ESP native USB port');
                 if (this.stopped) break;
                 const port = this.port = new this.SerialPort({ path, baudRate: 115200, autoOpen: false });
-                let buttonsReady = false;
-                const protocol = new Protocol(port, event => {
-                    if (buttonsReady && !this.stopped && port.isOpen) this.onButton(event);
-                });
+                const protocol = new Protocol(port, event => { if (!this.stopped) this.onButton(event); });
                 await new Promise((resolve, reject) => port.open(error => error ? reject(error) : resolve()));
                 retrySerialReadiness(port);
-                // Allow reset on open and the previous streaming session to expire.
                 await sleep(2300);
                 if (this.stopped) break;
-                const info = await protocol.request(2);
-                if (info.readUInt16LE(0) < 1 || (info.readUInt16LE(0) === 1 && info.readUInt16LE(2) < 9)) {
-                    throw new Error('Flash firmware 1.9 for reliable USB frame streaming');
-                }
-                await protocol.request(7);
-                const streamOrigin = performance.now();
-                buttonsReady = true;
+                let info = await protocol.request(2);
+                if (info.readUInt16LE(0) < 2 || info.length !== 88) throw new Error('Flash firmware 2.0 for saved animation playback');
+                let savedId = info[6] ? info.subarray(56, 88).toString('hex') : null;
+                let playingId = info[5] === 1 ? savedId : null;
+                let idle = info[5] === 4;
+                let overlayKey = null;
+                let heartbeat = Date.now();
                 this.onStatus(`Display connected: ${path}`);
-                let playing;
-                let origin;
                 while (!this.stopped && port.isOpen) {
-                    if (playing !== this.state) {
-                        playing = this.state;
-                        origin = performance.now();
+                    const target = this.desired;
+                    if (target?.idle) {
+                        if (!idle) await protocol.request(16);
+                        idle = true;
+                        playingId = null;
+                        overlayKey = null;
+                    } else if (target) {
+                        if (savedId !== target.id && !target.animation && !target.loading && Date.now() >= (target.retryAt || 0)) {
+                            target.loading = true;
+                            Promise.resolve().then(() => target.load(AbortSignal.any([this.abort.signal, target.cancel.signal]))).then(animation => {
+                                target.animation = animation;
+                            }).catch(error => {
+                                target.retryAt = Date.now() + 10000;
+                                if (!this.stopped && this.desired === target) this.onStatus(`Animation: ${error.message}`);
+                            }).finally(() => { target.loading = false; });
+                        }
+                        if (savedId !== target.id && target.animation && Date.now() >= (target.retryAt || 0)) {
+                            let lastProgress = -1;
+                            try {
+                                await uploadAnimation(protocol, target.id, target.animation, {
+                                    cancelled: () => this.stopped || this.desired !== target,
+                                    onProgress: progress => {
+                                        const percent = Math.floor(progress * 10) * 10;
+                                        if (percent !== lastProgress) { lastProgress = percent; this.onStatus(`Uploading animation: ${percent}%`); }
+                                    },
+                                });
+                                savedId = playingId = target.id;
+                                idle = false;
+                                overlayKey = null;
+                                this.onStatus(`Animation saved: ${path}`);
+                            } catch (error) {
+                                if (!port.isOpen || this.stopped) throw error;
+                                if (this.desired === target) {
+                                    target.retryAt = Date.now() + 10000;
+                                    this.onStatus(`Animation: ${error.message}`);
+                                }
+                            }
+                        }
+                        if (this.desired === target && savedId === target.id) {
+                            if (playingId !== target.id) {
+                                await protocol.request(15);
+                                playingId = target.id;
+                                idle = false;
+                                overlayKey = null;
+                            }
+                            const overlays = target.overlays;
+                            if (overlayKey !== overlays.signature) {
+                                await protocol.request(17, 5000, overlays.packet());
+                                overlayKey = overlays.signature;
+                            }
+                        }
                     }
-                    const video = this.videos[playing];
-                    const frame = Math.floor((performance.now() - origin) * FPS / 1000);
-                    const offset = (frame % (video.length / FRAME_BYTES)) * FRAME_BYTES;
-                    this.refreshOverlay();
-                    await writeFrame(protocol, compositeFrame(video.subarray(offset, offset + FRAME_BYTES), this.layer),
-                        Math.round((performance.now() - streamOrigin) * 1000));
-                    await sleep(Math.max(0, origin + (frame + 1) * 1000 / FPS - performance.now()));
+                    if (Date.now() - heartbeat >= 2000) {
+                        await protocol.request(2);
+                        heartbeat = Date.now();
+                    }
+                    await sleep(100);
                 }
             } catch (error) {
-                if (!this.stopped) {
-                    this.onStatus(error.message);
-                }
-            } finally {
-                await this.close();
-            }
+                if (!this.stopped) this.onStatus(error.message);
+            } finally { await this.close(); }
             if (!this.stopped) await sleep(2000);
         }
     }

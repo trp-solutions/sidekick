@@ -51,3 +51,25 @@ window.renderOverlays = overlays => {
     }
     return Array.from(context.getImageData(0, 0, 160, 160).data);
 };
+
+// Timer glyphs use the same browser font rasterizer as static text. The ESP
+// receives alpha masks once and lays out the changing digits locally.
+window.renderTimerGlyphs = fontSize => {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    const height = Math.ceil(fontSize * 1.2);
+    const glyphs = [];
+    for (const character of '0123456789:') {
+        context.font = `${fontSize}px sans-serif`;
+        const width = Math.max(1, Math.ceil(context.measureText(character).width));
+        canvas.width = width;
+        canvas.height = height;
+        context.font = `${fontSize}px sans-serif`;
+        context.textBaseline = 'middle';
+        context.fillStyle = '#FFFFFF';
+        context.fillText(character, 0, height / 2);
+        const rgba = context.getImageData(0, 0, width, height).data;
+        glyphs.push({ width, alpha: Array.from(rgba.filter((_value, i) => i % 4 === 3)) });
+    }
+    return { height, glyphs };
+};

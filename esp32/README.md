@@ -2,11 +2,13 @@
 
 Firmware for the **ESP32-S3-DevKitC-1** with a 160×160 display and two buttons.
 It receives video frames from [Sidekick](../sidekick/README.md) over native
-USB and sends button events back. The built in colors animation plays on boot
-and after two seconds without video data.
+USB and sends button events back. A verified animation is stored in flash and loops independently of Sidekick.
+On boot the ESP resumes the saved animation; the built-in colors animation is
+used when no animation is saved or idle was explicitly selected.
 
-The default target uses 8 MB quad-SPI flash (N8, including N8R8 boards);
-PSRAM is not required or enabled. The animation partition layout uses the first
+Firmware 2.0 targets 8 MB quad-SPI flash and 8 MB octal PSRAM (N8R8 boards).
+PSRAM is required for independent USB, saved-frame, and overlay buffers;
+the SPI DMA display buffers remain in internal RAM. The animation partition layout uses the first
 4 MB of flash. Octal-flash WROOM-2 variants need a matching board configuration.
 
 Run the commands below from `esp32/`.
@@ -78,3 +80,22 @@ Run the button gesture regression tests on the host with:
 g++ -std=c++17 -I include test/buttons.test.cpp -o /tmp/sidekick-buttons-test
 /tmp/sidekick-buttons-test
 ```
+
+## Saved playback and overlays
+
+Sidekick 2.0-protocol support is required. The ESP reports the active animation ID
+in INFO. Sidekick uploads a replacement only when that ID differs from the desired
+video checksum plus conversion version. Two 1.42 MiB payload slots preserve the
+active animation during replacement. Chunk acknowledgements, CRCs, frame bounds,
+and JPEG headers are checked before the new slot is committed.
+
+Text uses RLE RGBA sprites; timers use uploaded alpha glyphs with colors, position,
+value, direction, and an on-device monotonic clock. Up to eight overlays share a
+60 KiB packet limit. Overlays remain in RAM across USB disconnects. After a power
+cycle/reset, the animation resumes and Sidekick restores the overlays on reconnect.
+The idle/saved selection is persisted separately, without erasing the saved slot.
+
+The desktop no longer streams video frames. It polls the API, sends changed
+overlays, and keeps a small USB heartbeat for button events. Failed API requests
+and interrupted uploads leave the previous animation available. Flash erase and
+verification can briefly pause display updates during an upload.
