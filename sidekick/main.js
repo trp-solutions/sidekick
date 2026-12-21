@@ -10,7 +10,7 @@ const { StatusPoller } = require('./lib/status');
 const { VideoCache } = require('./lib/videos');
 const { OverlayRenderer } = require('./lib/overlay-renderer');
 const overlayRenderer = new OverlayRenderer();
-const { ButtonActions, BUTTON_EVENTS } = require('./lib/buttons');
+const { ButtonActions, BUTTON_EVENTS, buttonAction } = require('./lib/buttons');
 let buttonActions;
 let videoCache;
 let routes, configController, configError;
@@ -159,7 +159,7 @@ async function applyConfig(next) {
     display = new DisplayController({ SerialPort, path: config.serialPort,
         onButton(event) {
             const name = BUTTON_EVENTS[event - 1];
-            const action = routes?.buttons[name];
+            const action = buttonAction(routes?.buttons || {}, event);
             const description = action ? (action.action === 'request' ? `${action.type} request` : action.action) : 'disabled';
             console.info(`[Button] ${name}: ${description}`);
             void buttonActions?.trigger(event);

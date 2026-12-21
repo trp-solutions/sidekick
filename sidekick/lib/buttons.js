@@ -1,5 +1,11 @@
 const BUTTON_EVENTS = ['button1Pressed', 'button1Held', 'button2Pressed', 'button2Held', 'bothButtonsPressed', 'bothButtonsHeld', 'button1DoubleClicked', 'button2DoubleClicked'];
 const WINDOW_ACTIONS = ['toggleWindow', 'showWindow', 'hideWindow'];
+function buttonAction(actions, event) {
+    const name = BUTTON_EVENTS[event - 1];
+    if (!name) return null;
+    const fallback = event === 7 ? 'button1Pressed' : event === 8 ? 'button2Pressed' : null;
+    return actions[name] || (fallback && actions[fallback]) || null;
+}
 
 class ButtonActions {
     constructor({ fetch, actions = {}, windowActions, onError = () => {}, onComplete = () => {} }) {
@@ -10,9 +16,9 @@ class ButtonActions {
     }
     stop() { this.controller.abort(); }
     trigger(event) {
-        const name = BUTTON_EVENTS[event - 1];
-        if (!name || this.controller.signal.aborted) return Promise.resolve();
-        const action = this.actions[name];
+        if (this.controller.signal.aborted) return Promise.resolve();
+        // The firmware recognizes double clicks even when no action is configured.
+        const action = buttonAction(this.actions, event);
         if (!action) return Promise.resolve();
         if (action.action !== 'request') {
             try { this.windowActions[action.action](); }
@@ -38,4 +44,4 @@ class ButtonActions {
         return this.queue;
     }
 }
-module.exports = { BUTTON_EVENTS, WINDOW_ACTIONS, ButtonActions };
+module.exports = { BUTTON_EVENTS, WINDOW_ACTIONS, buttonAction, ButtonActions };

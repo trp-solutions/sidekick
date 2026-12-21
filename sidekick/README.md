@@ -69,8 +69,10 @@ open momentary switches with the current firmware.
 - Window actions: `{ "action": "toggleWindow" }`, `showWindow`, or `hideWindow`.
 - Omit an action or set it to `null` to disable it.
 
-Holds trigger after one second. Double clicks and holds suppress single presses;
-combined gestures suppress individual actions. There is no combined double click.
+Holds trigger after one second. A configured double-click action suppresses the
+single press. When no double-click action is configured, a double click runs the
+corresponding press action once. Holds and combined gestures suppress individual
+presses. There is no combined double click.
 
 Button requests send no body. After an action finishes, the app fetches fresh info;
 the button response body does not control playback. Neither button actions nor
