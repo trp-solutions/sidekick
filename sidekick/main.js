@@ -1,10 +1,10 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, session, dialog, nativeTheme } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, session, dialog, nativeTheme, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createTrayIcon } = require('./lib/tray-icon');
 const { startsInBackground, setOpenAtLogin } = require('./lib/startup');
 const { SerialPort } = require('serialport');
-const { DEFAULTS, loadConfig, saveConfig, fetchConfig } = require('./lib/config');
+const { DEFAULTS, httpUrl, loadConfig, saveConfig, fetchConfig } = require('./lib/config');
 const { DisplayController } = require('./lib/display');
 const { StatusPoller } = require('./lib/status');
 const { VideoCache } = require('./lib/videos');
@@ -191,7 +191,7 @@ else {
         pmtSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
         pmtSession.setPermissionCheckHandler(() => false);
         mainWindow = new BrowserWindow({ width: 800, height: 600, show: !background,
-            webPreferences: { ...securePreferences, session: pmtSession } });
+            webPreferences: { ...securePreferences, session: pmtSession, preload: path.join(__dirname, 'sidekick-preload.js') } });
         mainWindow.on('close', event => { if (!isQuitting) { event.preventDefault(); mainWindow.hide(); } });
         mainWindow.webContents.on('will-navigate', (event, url) => {
             if (!/^https?:\/\//i.test(url)) event.preventDefault();
@@ -239,6 +239,14 @@ else {
         tray.on('click', () => {
             if (mainWindow.isVisible() && !mainWindow.isMinimized()) mainWindow.hide();
             else showWindow();
+        });
+        ipcMain.handle('sidekick:openExternal', (event, url) => {
+            if (!mainWindow || event.sender !== mainWindow.webContents ||
+                event.senderFrame !== mainWindow.webContents.mainFrame || event.senderFrame.url !== routes?.pageUrl ||
+                typeof url !== 'string') {
+                throw new Error('External links are only available from the Sidekick display');
+            }
+            return shell.openExternal(httpUrl(url));
         });
         ipcMain.handle('settings:get', event => { trustedSettings(event); return { ...config, startupError }; });
         ipcMain.handle('settings:save', async (event, value) => {
