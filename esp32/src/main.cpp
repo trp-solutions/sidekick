@@ -164,7 +164,7 @@ void initDisplay() {
 	// GC9A01 initialization for the Waveshare 1.28-inch Touch LCD.
 	writeCommand(0x11);
 	delay(120);
-	writeCommand(0x36, (const uint8_t[]){0x00}, 1);
+	writeCommand(0x36, (const uint8_t[]){0x40}, 1);
 	writeCommand(0x3A, (const uint8_t[]){0x55}, 1);
 	writeCommand(0xFE);
 	writeCommand(0xEF);
