@@ -2,7 +2,7 @@
 
 namespace edl {
 
-uint32_t crc32(const uint8_t *data, size_t length, uint32_t seed) {
+uint32_t crc32(const uint8_t* data, size_t length, uint32_t seed) {
 	uint32_t crc = ~seed;
 	for (size_t index = 0; index < length; ++index) {
 		crc ^= data[index];
@@ -13,4 +13,4 @@ uint32_t crc32(const uint8_t *data, size_t length, uint32_t seed) {
 	return ~crc;
 }
 
-} // namespace edl
+}  // namespace edl

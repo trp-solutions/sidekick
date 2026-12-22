@@ -5,7 +5,7 @@
 
 namespace edl {
 
-constexpr uint32_t PACKET_MAGIC = 0x314C4445; // "EDL1" on little-endian targets.
+constexpr uint32_t PACKET_MAGIC = 0x314C4445;  // "EDL1" on little-endian targets.
 constexpr uint8_t PROTOCOL_VERSION = 1;
 constexpr size_t PACKET_HEADER_SIZE = 20;
 constexpr uint32_t MAX_JPEG_SIZE = 64 * 1024;
@@ -27,9 +27,9 @@ enum class MessageType : uint8_t {
 	STREAM_END = 9,
 	ACK = 10,
 	NACK = 11,
-	STREAM_RAW_FRAME = 12, // StreamFramePrefix + 160x160 RGB565, high byte first.
-	BUTTON_EVENT = 14, // Unsolicited device-to-host event; one byte, values 1..8.
-	RELAY_BEGIN = 13, // Enter unframed RGB565 mode until 2 seconds of USB inactivity.
+	STREAM_RAW_FRAME = 12,	// StreamFramePrefix + 160x160 RGB565, high byte first.
+	BUTTON_EVENT = 14,		// Unsolicited device-to-host event; one byte, values 1..8.
+	RELAY_BEGIN = 13,		// Enter unframed RGB565 mode until 2 seconds of USB inactivity.
 };
 
 enum class Error : uint16_t {
@@ -91,7 +91,7 @@ enum class PlayerMode : uint8_t {
 	SAVED = 1,
 	LIVE = 2,
 	UPLOAD = 3,
-	IDLE = 4, // Built-in colors animation; no USB connection required.
+	IDLE = 4,  // Built-in colors animation; no USB connection required.
 };
 
 struct InfoPayload {
@@ -121,13 +121,11 @@ static_assert(sizeof(StreamFramePrefix) == 12);
 static_assert(sizeof(ReplyPayload) == 8);
 static_assert(sizeof(InfoPayload) == 88);
 
-uint32_t crc32(const uint8_t *data, size_t length, uint32_t seed = 0);
+uint32_t crc32(const uint8_t* data, size_t length, uint32_t seed = 0);
 
-inline uint32_t readU32(const uint8_t *bytes) {
-	return static_cast<uint32_t>(bytes[0]) |
-		(static_cast<uint32_t>(bytes[1]) << 8) |
-		(static_cast<uint32_t>(bytes[2]) << 16) |
-		(static_cast<uint32_t>(bytes[3]) << 24);
+inline uint32_t readU32(const uint8_t* bytes) {
+	return static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
+		   (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
 }
 
-} // namespace edl
+}  // namespace edl
