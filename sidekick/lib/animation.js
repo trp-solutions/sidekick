@@ -3,7 +3,7 @@ const { crc32 } = require('./protocol');
 const SLOT_CAPACITY = 0x170000 - 16384;
 const MAX_FRAMES = Math.floor((16384 - 128) / 12);
 // Include the conversion version so an encoder change invalidates device caches.
-const animationId = checksum => createHash('sha256').update(`sidekick-jpeg-v1:${checksum}`).digest('hex');
+const animationId = checksum => createHash('sha256').update(`sidekick-jpeg-v2:${checksum}`).digest('hex');
 function packAnimation(jpegs, frameUs = 100000) {
     if (!jpegs.length || jpegs.length > MAX_FRAMES) throw new Error(`Animation must contain 1–${MAX_FRAMES} frames`);
     const jpegBytes = jpegs.reduce((sum, frame) => sum + frame.length, 0);

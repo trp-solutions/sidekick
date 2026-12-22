@@ -16,9 +16,13 @@ function ffmpegPath() {
 }
 async function decodeVideo(filename, signal) {
     let stdout;
+    // Keep 240x240 sources at panel size; smaller sources use the 160x160 path.
+    const target = 'if(gte(iw\\,240)*gte(ih\\,240)\\,240\\,160)';
+    const filter = `scale=w='${target}':h='${target}':force_original_aspect_ratio=increase,` +
+        `crop=w='min(iw\\,ih)':h='min(iw\\,ih)',fps=${FPS}`;
     try { ({ stdout } = await run(ffmpegPath(), [
         '-v', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe', '-i', filename,
-        '-an', '-sn', '-vf', `scale=160:160:force_original_aspect_ratio=increase,crop=160:160,fps=${FPS}`,
+        '-an', '-sn', '-vf', filter,
         '-frames:v', '1355', '-c:v', 'mjpeg', '-q:v', '5', '-pix_fmt', 'yuvj420p',
         '-threads', '1', '-f', 'image2pipe', 'pipe:1',
     ], { encoding: 'buffer', maxBuffer: SLOT_CAPACITY + 65536, timeout: 60000, signal, windowsHide: true }));

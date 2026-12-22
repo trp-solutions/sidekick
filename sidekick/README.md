@@ -110,7 +110,10 @@ The server chooses the MP4 and optional overlays:
 
 Use the actual MP4's SHA-256 checksum. Downloads are verified and cached; a cached
 video is reused when its checksum matches. Relative download URLs resolve against
-the info URL. Videos are converted to baseline JPEG frames at 160×160 and 10 fps.
+the info URL. Sidekick checks the source dimensions before conversion: videos
+at least 240 pixels wide and high use 240×240 JPEG frames; smaller sources use
+160×160 frames. Both use 10 fps. The ESP draws 240×240 frames directly and
+interpolates 160×160 frames to fill the display.
 Each animation must fit in 1.42 MiB of compressed frames and at most 1,354 frames
 (135.4 seconds). Oversized animations are rejected before uploading; the existing
 animation stays available.

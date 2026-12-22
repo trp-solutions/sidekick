@@ -1,6 +1,9 @@
 # ESP32 display firmware
 
-Firmware for the **ESP32-S3-DevKitC-1** with a 160×160 display and two buttons.
+Firmware for the **ESP32-S3-DevKitC-1** with a Waveshare 1.28-inch Touch LCD
+(240×240 GC9A01) and two buttons. JPEG video frames are checked individually:
+160×160 frames are interpolated to fill the display, while 240×240 frames are
+drawn directly. Touch input is not configured.
 It receives video frames from [Sidekick](../sidekick/README.md) over native
 USB and sends button events back. A verified animation is stored in flash and loops independently of Sidekick.
 On boot the ESP resumes the saved animation; the built-in colors animation is
@@ -52,7 +55,8 @@ The firmware uses these SPI display connections:
 | BL / BLK (backlight control) | GPIO1 |
 | GND | GND |
 
-GPIO numbers refer to the board labels, not header positions. MISO is unused.
+GPIO numbers refer to the board labels, not header positions. MISO and the
+TP_SDA, TP_SCL, TP_INT, and TP_RST touch pins are unused.
 Connect display VCC according to the display module's supply requirements.
 These assignments are defined in [`src/main.cpp`](src/main.cpp).
 

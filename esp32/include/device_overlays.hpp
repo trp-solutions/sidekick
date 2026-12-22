@@ -19,8 +19,8 @@ public:
 		startedUs = nowUs;
 		return true;
 	}
-	void draw(uint8_t *frame, uint64_t nowUs) const {
-		if (length) walk(data, length, frame, (nowUs - startedUs) / 1000);
+	void draw(uint8_t *frame, uint64_t nowUs, int frameSize = 160) const {
+		if (length) walk(data, length, frame, (nowUs - startedUs) / 1000, frameSize);
 	}
 private:
 	uint8_t *data = nullptr;
@@ -39,11 +39,10 @@ private:
 		}
 		return total == pixels;
 	}
-	static void blend(uint8_t *frame, int x, int y, const uint8_t *rgba, unsigned mask = 255) {
-		if (x < 0 || x >= 160 || y < 0 || y >= 160) return;
+	static void blendAt(uint8_t *frame, int frameSize, int x, int y, const uint8_t *rgba, unsigned mask) {
 		const unsigned a = (unsigned(rgba[3]) * mask + 127) / 255;
 		if (!a) return;
-		uint8_t *pixel = frame + (y * 160 + x) * 2;
+		uint8_t *pixel = frame + (y * frameSize + x) * 2;
 		const unsigned packed = (unsigned(pixel[0]) << 8) | pixel[1];
 		const unsigned r = (rgba[0] * a + ((packed >> 11) * 255 / 31) * (255 - a) + 127) / 255;
 		const unsigned g = (rgba[1] * a + (((packed >> 5) & 63) * 255 / 63) * (255 - a) + 127) / 255;
@@ -51,7 +50,16 @@ private:
 		const uint16_t result = ((r * 31 + 127) / 255 << 11) | ((g * 63 + 127) / 255 << 5) | ((b * 31 + 127) / 255);
 		pixel[0] = result >> 8; pixel[1] = result;
 	}
-	static bool walk(const uint8_t *input, size_t size, uint8_t *frame, uint64_t elapsedMs) {
+	static void blend(uint8_t *frame, int frameSize, int x, int y, const uint8_t *rgba, unsigned mask = 255) {
+		if (x < 0 || x >= 160 || y < 0 || y >= 160) return;
+		const int left = x * frameSize / 160;
+		const int right = (x + 1) * frameSize / 160;
+		const int top = y * frameSize / 160;
+		const int bottom = (y + 1) * frameSize / 160;
+		for (int py = top; py < bottom; ++py)
+			for (int px = left; px < right; ++px) blendAt(frame, frameSize, px, py, rgba, mask);
+	}
+	static bool walk(const uint8_t *input, size_t size, uint8_t *frame, uint64_t elapsedMs, int frameSize = 160) {
 		if (size < 2 || input[0] != 1 || input[1] > 8) return false;
 		size_t offset = 2;
 		for (unsigned entry = 0; entry < input[1]; ++entry) {
@@ -68,7 +76,7 @@ private:
 						const uint8_t *run = input + offset + i;
 						const unsigned end = pixel + u16(run);
 						if (!run[5]) pixel = end;
-						else for (; pixel < end; ++pixel) blend(frame, pixel % 160, pixel / 160, run + 2);
+						else for (; pixel < end; ++pixel) blend(frame, frameSize, pixel % 160, pixel / 160, run + 2);
 					}
 				}
 				offset += bytes;
@@ -98,7 +106,7 @@ private:
 				const int height = h[28] + 8;
 				const int top = h[1] == 0 ? 8 : h[1] == 2 ? 152 - height : (160 - height) / 2;
 				for (int y = std::max(8, top); y < std::min(152, top + height); ++y)
-					for (int x = (160 - width - 8) / 2; x < (160 + width + 8) / 2; ++x) blend(frame, x, y, h + 24);
+					for (int x = (160 - width - 8) / 2; x < (160 + width + 8) / 2; ++x) blend(frame, frameSize, x, y, h + 24);
 				unsigned advance = 0;
 				for (const char *c = text; *c; ++c) {
 					const unsigned i = *c == ':' ? 10 : *c - '0'; unsigned pixel = 0;
@@ -107,7 +115,7 @@ private:
 						for (; pixel < end; ++pixel) {
 							const int y = top + 4 + pixel / widths[i];
 							const int x = (160 - width) / 2 + (advance + pixel % widths[i]) * width / fullWidth;
-							if (y >= 8 && y < 152) blend(frame, x, y, h + 20, glyph[i][r + 2]);
+							if (y >= 8 && y < 152) blend(frame, frameSize, x, y, h + 20, glyph[i][r + 2]);
 						}
 					}
 					advance += widths[i];

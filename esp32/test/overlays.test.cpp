@@ -14,6 +14,10 @@ int main(int argc, char **argv) {
     overlays.draw(frame.data(), 0);
     assert(frame[0] == 0xf8 && frame[1] == 0x00);
     assert(frame[2] == 0 && frame[3] == 0);
+    std::vector<uint8_t> nativeFrame(240 * 240 * 2);
+    overlays.draw(nativeFrame.data(), 0, 240);
+    assert(nativeFrame[0] == 0xf8 && nativeFrame[1] == 0x00);
+    assert(nativeFrame[2] == 0 && nativeFrame[3] == 0);
     auto broken = sprite; broken[7] = broken[8] = 0;
     assert(!overlays.set(broken.data(), broken.size(), 0));
     auto timer = read(argv[2]);

@@ -37,14 +37,18 @@ constexpr int PIN_LCD_CS = 10;
 constexpr int PIN_LCD_DC = 8;
 constexpr int PIN_LCD_RST = 9;
 constexpr int PIN_LCD_BL = 1;
-constexpr int LCD_WIDTH = 160;
-constexpr int LCD_HEIGHT = 160;
+constexpr int FRAME_WIDTH = 160;
+constexpr int FRAME_HEIGHT = 160;
+constexpr int PANEL_WIDTH = 240;
+constexpr int PANEL_HEIGHT = 240;
+static_assert(PANEL_WIDTH * 2 == FRAME_WIDTH * 3 && PANEL_HEIGHT * 2 == FRAME_HEIGHT * 3);
 constexpr uint32_t LCD_SPI_HZ = 27'000'000;
-constexpr size_t FRAME_BYTES = LCD_WIDTH * LCD_HEIGHT * 2;
+constexpr size_t FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT * 2;
+constexpr size_t PANEL_FRAME_BYTES = PANEL_WIDTH * PANEL_HEIGHT * 2;
 // Keep each SPI DMA transaction below 32 KiB.
-constexpr int STRIPE_ROWS = 80;
-constexpr size_t STRIPE_BYTES = LCD_WIDTH * STRIPE_ROWS * 2;
-static_assert(LCD_HEIGHT % STRIPE_ROWS == 0);
+constexpr int STRIPE_ROWS = 16;
+constexpr size_t STRIPE_BYTES = PANEL_WIDTH * STRIPE_ROWS * 2;
+static_assert(PANEL_HEIGHT % STRIPE_ROWS == 0);
 static_assert(STRIPE_BYTES * 8 <= 262143);
 constexpr uint64_t LIVE_TIMEOUT_US = 2'000'000;
 
@@ -63,6 +67,8 @@ uint32_t savedFrameIndex = 0;
 uint32_t savedPresentedIndex = UINT32_MAX;
 edl::FrameIndex savedEntry{};
 uint8_t *frameBuffers[2]{};
+uint8_t *nativeFrameBuffer = nullptr;
+uint8_t *panelStripe = nullptr;
 uint8_t decodeBufferIndex = 0;
 std::array<uint8_t, 4096> jpegWorkPool{};
 
@@ -150,66 +156,124 @@ void initDisplay() {
 	digitalWrite(PIN_LCD_RST, HIGH);
 	delay(120);
 
+	// GC9A01 initialization for the Waveshare 1.28-inch Touch LCD.
+	writeCommand(0x11);
+	delay(120);
+	writeCommand(0x36, (const uint8_t[]){0x00}, 1);
+	writeCommand(0x3A, (const uint8_t[]){0x55}, 1);
 	writeCommand(0xFE);
 	writeCommand(0xEF);
-	for (uint8_t command = 0x80; command <= 0x8F; ++command) writeCommand(command, (const uint8_t[]){0xFF}, 1);
-	writeCommand(0x3A, (const uint8_t[]){0x05}, 1);
-	writeCommand(0xEC, (const uint8_t[]){0x01}, 1);
-	writeCommand(0x74, (const uint8_t[]){0x02, 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00}, 7);
-	writeCommand(0x98, (const uint8_t[]){0x3E}, 1);
-	writeCommand(0x99, (const uint8_t[]){0x3E}, 1);
-	writeCommand(0xB5, (const uint8_t[]){0x0D, 0x0D}, 2);
-	writeCommand(0x60, (const uint8_t[]){0x38, 0x0F, 0x79, 0x67}, 4);
-	writeCommand(0x61, (const uint8_t[]){0x38, 0x11, 0x79, 0x67}, 4);
-	writeCommand(0x64, (const uint8_t[]){0x38, 0x17, 0x71, 0x5F, 0x79, 0x67}, 6);
-	writeCommand(0x65, (const uint8_t[]){0x38, 0x13, 0x71, 0x5B, 0x79, 0x67}, 6);
-	writeCommand(0x6A, (const uint8_t[]){0x00, 0x00}, 2);
-	writeCommand(0x6C, (const uint8_t[]){0x22, 0x02, 0x22, 0x02, 0x22, 0x22, 0x50}, 7);
-	writeCommand(0x6E, (const uint8_t[]){
-		0x03, 0x03, 0x01, 0x01, 0x00, 0x00, 0x0F, 0x0F, 0x0D, 0x0D, 0x0B, 0x0B, 0x09, 0x09, 0x00, 0x00,
-		0x00, 0x00, 0x0A, 0x0A, 0x0C, 0x0C, 0x0E, 0x0E, 0x10, 0x10, 0x00, 0x00, 0x02, 0x02, 0x04, 0x04
-	}, 32);
-	writeCommand(0xBF, (const uint8_t[]){0x01}, 1);
-	writeCommand(0xF9, (const uint8_t[]){0x40}, 1);
-	writeCommand(0x9B, (const uint8_t[]){0x3B}, 1);
-	writeCommand(0x93, (const uint8_t[]){0x33, 0x7F, 0x00}, 3);
-	writeCommand(0x7E, (const uint8_t[]){0x30}, 1);
-	writeCommand(0x70, (const uint8_t[]){0x0D, 0x02, 0x08, 0x0D, 0x02, 0x08}, 6);
-	writeCommand(0x71, (const uint8_t[]){0x0D, 0x02, 0x08}, 3);
-	writeCommand(0x91, (const uint8_t[]){0x0E, 0x09}, 2);
-	writeCommand(0xC3, (const uint8_t[]){0x19}, 1);
-	writeCommand(0xC4, (const uint8_t[]){0x19}, 1);
-	writeCommand(0xC9, (const uint8_t[]){0x3C}, 1);
-	writeCommand(0xF0, (const uint8_t[]){0x53, 0x15, 0x0A, 0x04, 0x00, 0x3E}, 6);
-	writeCommand(0xF2, (const uint8_t[]){0x53, 0x15, 0x0A, 0x04, 0x00, 0x3A}, 6);
-	writeCommand(0xF1, (const uint8_t[]){0x56, 0xA8, 0x7F, 0x33, 0x34, 0x5F}, 6);
-	writeCommand(0xF3, (const uint8_t[]){0x52, 0xA4, 0x7F, 0x33, 0x34, 0xDF}, 6);
-	writeCommand(0x36, (const uint8_t[]){0x00}, 1);
-	writeCommand(0x11);
-	delay(200);
+	writeCommand(0xEB, (const uint8_t[]){0x14}, 1);
+	writeCommand(0x84, (const uint8_t[]){0x60}, 1);
+	writeCommand(0x85, (const uint8_t[]){0xFF}, 1);
+	writeCommand(0x86, (const uint8_t[]){0xFF}, 1);
+	writeCommand(0x87, (const uint8_t[]){0xFF}, 1);
+	writeCommand(0x8E, (const uint8_t[]){0xFF}, 1);
+	writeCommand(0x8F, (const uint8_t[]){0xFF}, 1);
+	writeCommand(0x88, (const uint8_t[]){0x0A}, 1);
+	writeCommand(0x89, (const uint8_t[]){0x23}, 1);
+	writeCommand(0x8A, (const uint8_t[]){0x00}, 1);
+	writeCommand(0x8B, (const uint8_t[]){0x80}, 1);
+	writeCommand(0x8C, (const uint8_t[]){0x01}, 1);
+	writeCommand(0x8D, (const uint8_t[]){0x03}, 1);
+	writeCommand(0x90, (const uint8_t[]){0x08, 0x08, 0x08, 0x08}, 4);
+	writeCommand(0xFF, (const uint8_t[]){0x60, 0x01, 0x04}, 3);
+	writeCommand(0xC3, (const uint8_t[]){0x13}, 1);
+	writeCommand(0xC4, (const uint8_t[]){0x13}, 1);
+	writeCommand(0xC9, (const uint8_t[]){0x30}, 1);
+	writeCommand(0xBE, (const uint8_t[]){0x11}, 1);
+	writeCommand(0xE1, (const uint8_t[]){0x10, 0x0E}, 2);
+	writeCommand(0xDF, (const uint8_t[]){0x21, 0x0C, 0x02}, 3);
+	writeCommand(0xF0, (const uint8_t[]){0x45, 0x09, 0x08, 0x08, 0x26, 0x2A}, 6);
+	writeCommand(0xF1, (const uint8_t[]){0x43, 0x70, 0x72, 0x36, 0x37, 0x6F}, 6);
+	writeCommand(0xF2, (const uint8_t[]){0x45, 0x09, 0x08, 0x08, 0x26, 0x2A}, 6);
+	writeCommand(0xF3, (const uint8_t[]){0x43, 0x70, 0x72, 0x36, 0x37, 0x6F}, 6);
+	writeCommand(0xED, (const uint8_t[]){0x1B, 0x0B}, 2);
+	writeCommand(0xAE, (const uint8_t[]){0x77}, 1);
+	writeCommand(0xCD, (const uint8_t[]){0x63}, 1);
+	writeCommand(0x70, (const uint8_t[]){0x07, 0x07, 0x04, 0x0E, 0x0F, 0x09, 0x07, 0x08, 0x03}, 9);
+	writeCommand(0xE8, (const uint8_t[]){0x34}, 1);
+	writeCommand(0x60, (const uint8_t[]){0x38, 0x0B, 0x6D, 0x6D, 0x39, 0xF0, 0x6D, 0x6D}, 8);
+	writeCommand(0x61, (const uint8_t[]){0x38, 0xF4, 0x6D, 0x6D, 0x38, 0xF7, 0x6D, 0x6D}, 8);
+	writeCommand(0x62, (const uint8_t[]){0x38, 0x0D, 0x71, 0xED, 0x70, 0x70, 0x38, 0x0F, 0x71, 0xEF, 0x70, 0x70}, 12);
+	writeCommand(0x63, (const uint8_t[]){0x38, 0x11, 0x71, 0xF1, 0x70, 0x70, 0x38, 0x13, 0x71, 0xF3, 0x70, 0x70}, 12);
+	writeCommand(0x64, (const uint8_t[]){0x28, 0x29, 0xF1, 0x01, 0xF1, 0x00, 0x07}, 7);
+	writeCommand(0x66, (const uint8_t[]){0x3C, 0x00, 0xCD, 0x67, 0x45, 0x45, 0x10, 0x00, 0x00, 0x00}, 10);
+	writeCommand(0x67, (const uint8_t[]){0x00, 0x3C, 0x00, 0x00, 0x00, 0x01, 0x54, 0x10, 0x32, 0x98}, 10);
+	writeCommand(0x74, (const uint8_t[]){0x10, 0x45, 0x80, 0x00, 0x00, 0x4E, 0x00}, 7);
+	writeCommand(0x98, (const uint8_t[]){0x3E, 0x07}, 2);
+	writeCommand(0x99, (const uint8_t[]){0x3E, 0x07}, 2);
+	writeCommand(0x21);
 	writeCommand(0x29);
 }
 
 void presentFrame(uint8_t *frame) {
-	const uint8_t columns[] = {0, 0, 0, LCD_WIDTH - 1};
-	for (int y = 0; y < LCD_HEIGHT; y += STRIPE_ROWS) {
-		// Each stripe has its own address window and RAM-write command.
-		// Wait before changing DC or reusing the transaction descriptor.
+	const uint8_t columns[] = {0, 0, 0, PANEL_WIDTH - 1};
+	const uint8_t rows[] = {0, 0, 0, PANEL_HEIGHT - 1};
+	writeCommand(0x2A, columns);
+	writeCommand(0x2B, rows);
+	writeCommand(0x2C);
+	for (int y = 0; y < PANEL_HEIGHT; y += STRIPE_ROWS) {
+		// Keep the full-screen RAM-write window open across stripes.
+		// Wait before reusing the DMA buffer and transaction descriptor.
 		waitForFrame();
-		const uint8_t rows[] = {0, static_cast<uint8_t>(y),
-			0, static_cast<uint8_t>(y + STRIPE_ROWS - 1)};
-		writeCommand(0x2A, columns);
-		writeCommand(0x2B, rows);
-		writeCommand(0x2C);
-		transmit(true, frame + y * LCD_WIDTH * 2, STRIPE_BYTES, true);
+		for (int row = 0; row < STRIPE_ROWS; ++row) {
+			const int sourceY = (y + row) * 2 / 3;
+			const int nextY = std::min(sourceY + 1, FRAME_HEIGHT - 1);
+			const int verticalWeight = (y + row) * 2 % 3;
+			for (int x = 0; x < PANEL_WIDTH; ++x) {
+				const int sourceX = x * 2 / 3;
+				const int nextX = std::min(sourceX + 1, FRAME_WIDTH - 1);
+				const int horizontalWeight = x * 2 % 3;
+				const auto pixel = [frame](int px, int py) {
+					const size_t offset = (static_cast<size_t>(py) * FRAME_WIDTH + px) * 2;
+					return static_cast<uint16_t>(frame[offset] << 8 | frame[offset + 1]);
+				};
+				const uint16_t topLeft = pixel(sourceX, sourceY);
+				const uint16_t topRight = pixel(nextX, sourceY);
+				const uint16_t bottomLeft = pixel(sourceX, nextY);
+				const uint16_t bottomRight = pixel(nextX, nextY);
+				const int topLeftWeight = (3 - horizontalWeight) * (3 - verticalWeight);
+				const int topRightWeight = horizontalWeight * (3 - verticalWeight);
+				const int bottomLeftWeight = (3 - horizontalWeight) * verticalWeight;
+				const int bottomRightWeight = horizontalWeight * verticalWeight;
+				const auto channel = [&](int shift, int mask) {
+					return (((topLeft >> shift) & mask) * topLeftWeight +
+						((topRight >> shift) & mask) * topRightWeight +
+						((bottomLeft >> shift) & mask) * bottomLeftWeight +
+						((bottomRight >> shift) & mask) * bottomRightWeight + 4) / 9;
+				};
+				const uint16_t color = static_cast<uint16_t>(channel(11, 0x1F) << 11 |
+					channel(5, 0x3F) << 5 | channel(0, 0x1F));
+				const size_t target = (row * PANEL_WIDTH + x) * 2;
+				panelStripe[target] = static_cast<uint8_t>(color >> 8);
+				panelStripe[target + 1] = static_cast<uint8_t>(color);
+			}
+		}
+		transmit(true, panelStripe, STRIPE_BYTES, true);
 	}
 	statistics.presented++;
 }
 
-bool validateJpeg(const uint8_t *jpeg, size_t length) {
+void presentNativeFrame(const uint8_t *frame) {
+	const uint8_t columns[] = {0, 0, 0, PANEL_WIDTH - 1};
+	const uint8_t rows[] = {0, 0, 0, PANEL_HEIGHT - 1};
+	writeCommand(0x2A, columns);
+	writeCommand(0x2B, rows);
+	writeCommand(0x2C);
+	for (int y = 0; y < PANEL_HEIGHT; y += STRIPE_ROWS) {
+		waitForFrame();
+		memcpy(panelStripe, frame + static_cast<size_t>(y) * PANEL_WIDTH * 2, STRIPE_BYTES);
+		transmit(true, panelStripe, STRIPE_BYTES, true);
+	}
+	statistics.presented++;
+}
+
+bool validateJpeg(const uint8_t *jpeg, size_t length, uint16_t *frameWidth = nullptr) {
 	if (length < 4 || length > edl::MAX_JPEG_SIZE || jpeg[0] != 0xFF || jpeg[1] != 0xD8 ||
 		jpeg[length - 2] != 0xFF || jpeg[length - 1] != 0xD9) return false;
 	bool baseline = false;
+	uint16_t detectedWidth = 0;
 	for (size_t offset = 2; offset + 3 < length;) {
 		if (jpeg[offset++] != 0xFF) continue;
 		while (offset < length && jpeg[offset] == 0xFF) offset++;
@@ -224,12 +288,14 @@ bool validateJpeg(const uint8_t *jpeg, size_t length) {
 			if (segmentLength < 8 || jpeg[offset + 2] != 8) return false;
 			const uint16_t height = static_cast<uint16_t>(jpeg[offset + 3] << 8 | jpeg[offset + 4]);
 			const uint16_t width = static_cast<uint16_t>(jpeg[offset + 5] << 8 | jpeg[offset + 6]);
-			baseline = width == LCD_WIDTH && height == LCD_HEIGHT;
+			baseline = width == height && (width == FRAME_WIDTH || width == PANEL_WIDTH);
+			detectedWidth = width;
 		} else if (marker >= 0xC1 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
 			return false;
 		}
 		offset += segmentLength;
 	}
+	if (baseline && frameWidth) *frameWidth = detectedWidth;
 	return baseline;
 }
 
@@ -238,6 +304,7 @@ struct JpegDecodeContext {
 	size_t inputLength;
 	size_t inputOffset;
 	uint8_t *output;
+	uint16_t width;
 };
 
 UINT jpegInput(JDEC *decoderObject, BYTE *destination, UINT amount) {
@@ -256,7 +323,7 @@ UINT jpegOutput(JDEC *decoderObject, void *bitmap, JRECT *rectangle) {
 		for (uint16_t x = rectangle->left; x <= rectangle->right; ++x) {
 			const uint16_t color = static_cast<uint16_t>(((rgb[0] & 0xF8) << 8) |
 				((rgb[1] & 0xFC) << 3) | (rgb[2] >> 3));
-			const size_t outputOffset = (static_cast<size_t>(y) * LCD_WIDTH + x) * 2;
+			const size_t outputOffset = (static_cast<size_t>(y) * context->width + x) * 2;
 			context->output[outputOffset] = static_cast<uint8_t>(color >> 8);
 			context->output[outputOffset + 1] = static_cast<uint8_t>(color);
 			rgb += 3;
@@ -266,15 +333,17 @@ UINT jpegOutput(JDEC *decoderObject, void *bitmap, JRECT *rectangle) {
 }
 
 bool decodeJpeg(const uint8_t *jpeg, size_t length) {
-	if (!validateJpeg(jpeg, length)) {
+	uint16_t width = 0;
+	if (!validateJpeg(jpeg, length, &width)) {
 		statistics.decodeFailures++;
 		return false;
 	}
 	const int64_t started = esp_timer_get_time();
 	JDEC decoderObject{};
-	JpegDecodeContext context{jpeg, length, 0, frameBuffers[decodeBufferIndex]};
+	uint8_t *output = width == PANEL_WIDTH ? nativeFrameBuffer : frameBuffers[decodeBufferIndex];
+	JpegDecodeContext context{jpeg, length, 0, output, width};
 	JRESULT result = jd_prepare(&decoderObject, jpegInput, jpegWorkPool.data(), jpegWorkPool.size(), &context);
-	if (result == JDR_OK && (decoderObject.width != LCD_WIDTH || decoderObject.height != LCD_HEIGHT)) result = JDR_FMT1;
+	if (result == JDR_OK && (decoderObject.width != width || decoderObject.height != width)) result = JDR_FMT1;
 	if (result == JDR_OK) result = jd_decomp(&decoderObject, jpegOutput, 0);
 	const uint32_t elapsed = static_cast<uint32_t>(esp_timer_get_time() - started);
 	statistics.decodeLastUs = elapsed;
@@ -285,8 +354,9 @@ bool decodeJpeg(const uint8_t *jpeg, size_t length) {
 		statistics.decodeFailures++;
 		return false;
 	}
-	if (mode == edl::PlayerMode::SAVED) overlays.draw(frameBuffers[decodeBufferIndex], esp_timer_get_time());
-	presentFrame(frameBuffers[decodeBufferIndex]);
+	if (mode == edl::PlayerMode::SAVED) overlays.draw(output, esp_timer_get_time(), width);
+	if (width == PANEL_WIDTH) presentNativeFrame(output);
+	else presentFrame(output);
 	decodeBufferIndex ^= 1;
 	return true;
 }
@@ -740,6 +810,8 @@ void setup() {
 	pinMode(PIN_LCD_DC, OUTPUT);
 	pinMode(PIN_LCD_RST, OUTPUT);
 	pinMode(PIN_LCD_BL, OUTPUT);
+	pinMode(PIN_LCD_CS, OUTPUT);
+	digitalWrite(PIN_LCD_CS, LOW);
 	digitalWrite(PIN_LCD_BL, LOW);
 
 	spi_bus_config_t busConfig{};
@@ -753,7 +825,7 @@ void setup() {
 	spi_device_interface_config_t deviceConfig{};
 	deviceConfig.clock_speed_hz = LCD_SPI_HZ;
 	deviceConfig.mode = 0;
-	deviceConfig.spics_io_num = PIN_LCD_CS;
+	deviceConfig.spics_io_num = -1;
 	deviceConfig.queue_size = 1;
 	ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &deviceConfig, &display));
 
@@ -766,7 +838,10 @@ void setup() {
 	overlays.begin(overlayStorage);
 	frameBuffers[0] = static_cast<uint8_t *>(heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
 	frameBuffers[1] = static_cast<uint8_t *>(heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
-	if (compressedBuffer == nullptr || frameBuffers[0] == nullptr || frameBuffers[1] == nullptr) abort();
+	nativeFrameBuffer = static_cast<uint8_t *>(heap_caps_malloc(PANEL_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+	panelStripe = static_cast<uint8_t *>(heap_caps_malloc(STRIPE_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+	if (compressedBuffer == nullptr || frameBuffers[0] == nullptr || frameBuffers[1] == nullptr ||
+		nativeFrameBuffer == nullptr || panelStripe == nullptr) abort();
 	memset(frameBuffers[0], 0, FRAME_BYTES);
 	memset(frameBuffers[1], 0, FRAME_BYTES);
 
