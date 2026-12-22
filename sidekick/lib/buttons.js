@@ -11,6 +11,16 @@ const BUTTON_EVENTS = [
 
 const WINDOW_ACTIONS = ['toggleWindow', 'showWindow', 'hideWindow'];
 
+function buttonAction(actions, event) {
+	const name = BUTTON_EVENTS[event - 1];
+	if (!name) {
+		return null;
+	}
+
+	const fallback = event === 7 ? 'button1Pressed' : event === 8 ? 'button2Pressed' : null;
+	return actions[name] || (fallback && actions[fallback]) || null;
+}
+
 class ButtonActions {
 	constructor({ fetch, actions = {}, windowActions, onError = () => {}, onComplete = () => {} }) {
 		Object.assign(this, { fetch, actions, windowActions, onError, onComplete });
@@ -24,12 +34,11 @@ class ButtonActions {
 	}
 
 	trigger(event) {
-		const name = BUTTON_EVENTS[event - 1];
-		if (!name || this.controller.signal.aborted) {
+		if (this.controller.signal.aborted) {
 			return Promise.resolve();
 		}
 
-		const action = this.actions[name];
+		const action = buttonAction(this.actions, event);
 		if (!action) {
 			return Promise.resolve();
 		}
@@ -91,4 +100,4 @@ class ButtonActions {
 	}
 }
 
-module.exports = { BUTTON_EVENTS, WINDOW_ACTIONS, ButtonActions };
+module.exports = { BUTTON_EVENTS, WINDOW_ACTIONS, buttonAction, ButtonActions };

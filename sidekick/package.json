@@ -27,6 +27,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "sidekick-preload.js",
       "renderer.js",
       "lib/**/*",
       "*.html",
